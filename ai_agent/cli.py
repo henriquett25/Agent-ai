@@ -8,6 +8,7 @@ import click
 from .config import load_config, Config
 from .llm import OpenAIChatClient, OllamaChatClient
 from .memory import ConversationMemory
+from .gmail import GmailClient
 
 
 def _make_client(cfg: Config):
@@ -89,3 +90,82 @@ def chat(**kwargs):
         click.echo(reply)
         messages.append({"role": "assistant", "content": reply})
         memory.append_message("assistant", reply)
+
+
+# ---------------- Gmail automation ----------------
+
+
+def _gmail_common_options(f):
+    f = click.option("--credentials-file", type=str, help="Path to Google OAuth credentials.json")(f)
+    f = click.option("--token-file", type=str, help="Path to store OAuth token.json")(f)
+    f = click.option("--label", type=str, default="AI/Processado", show_default=True, help="Label to add to processed emails")(f)
+    f = click.option("--max-results", type=int, default=10, show_default=True, help="Max emails to process each run")(f)
+    return f
+
+
+@main.command("gmail-setup")
+@_gmail_common_options
+@_common_options
+def gmail_setup(**kwargs):
+    """Configure OAuth for Gmail (opens browser once)."""
+    cfg = load_config(kwargs)
+    client = GmailClient(memory_dir=cfg.memory_dir, credentials_file=kwargs.get("credentials_file"), token_file=kwargs.get("token_file"))
+    try:
+        client.ensure_auth()
+    except Exception as e:
+        raise click.ClickException(str(e))
+    click.echo("Gmail authentication configured with success.")
+
+
+@main.command("gmail-run")
+@_gmail_common_options
+@_common_options
+def gmail_run(**kwargs):
+    """Process unread emails: summarize with LLM and label as processed."""
+    cfg = load_config(kwargs)
+    client = GmailClient(memory_dir=cfg.memory_dir, credentials_file=kwargs.get("credentials_file"), token_file=kwargs.get("token_file"))
+
+    # Ensure OAuth is ready
+    try:
+        client.ensure_auth()
+    except Exception as e:
+        raise click.ClickException(str(e))
+
+    # Build LLM client
+    llm = _make_client(cfg)
+
+    # Ensure label exists
+    label_name = kwargs.get("label") or "AI/Processado"
+    label_id = client.get_or_create_label(label_name)
+
+    # Query unread inbox
+    q = "in:inbox is:unread"
+    max_results = kwargs.get("max_results") or 10
+    messages = client.list_messages(q=q, max_results=max_results)
+    if not messages:
+        click.echo("Nenhum email não lido encontrado.")
+        return
+
+    for msg in messages:
+        payload = msg.get("payload", {})
+        headers = client._extract_headers(payload)
+        subject = headers.get("subject", "(sem assunto)")
+        sender = headers.get("from", "(desconhecido)")
+        snippet = msg.get("snippet", "")
+        body_text = client.extract_text_content(payload)
+
+        prompt_messages = GmailClient.build_summary_prompt(subject=subject, sender=sender, snippet=snippet, body_text=body_text)
+        try:
+            summary = llm.generate(prompt_messages, temperature=cfg.temperature, max_tokens=cfg.max_tokens)
+        except Exception as e:
+            click.echo(f"Falha ao resumir email '{subject}': {e}")
+            continue
+
+        # Print and label as processed, mark as read
+        click.echo("\n==============================")
+        click.echo(f"De: {sender}")
+        click.echo(f"Assunto: {subject}")
+        click.echo("Resumo:")
+        click.echo(summary)
+        client.modify_labels(msg["id"], add_label_ids=[label_id])
+        client.mark_as_read(msg["id"])
