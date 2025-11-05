@@ -1112,4 +1112,5 @@ select * from produtos
 -- Indices 
 create index idx_cln_nome on cliente(nome);
 create index idx_pdd_data_pedido on pedidos(data_pedido);
+
 create index idx_pdt_nome on produtos(nome)
