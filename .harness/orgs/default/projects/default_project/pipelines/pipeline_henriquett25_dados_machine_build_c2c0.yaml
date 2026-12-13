@@ -1,0 +1,33 @@
+pipeline:
+  id: pipeline_henriquett25_dados_machine_build_c2c0
+  name: pipeline_henriquett25_dados_machine_build_c2c0
+  stages:
+    - name: Validate
+      id: validate
+      runtime: cloud
+      platform:
+        os: linux
+        arch: amd64
+      clone:
+        enabled: true
+      cache:
+        enabled: true
+      steps:
+        - name: Validate Notebooks
+          id: validate_notebooks
+          run:
+            shell: bash
+            script: |-
+              set -e
+              export CI=true
+              python3 --version
+              echo "Validating Jupyter notebooks are valid JSON..."
+              for nb in *.ipynb; do
+                if [ -f "$nb" ]; then
+                  echo "Checking: $nb"
+                  python3 -c "import json; json.load(open('$nb'))"
+                fi
+              done
+              echo "All notebooks validated successfully."
+  tags:
+    onboarding: "true"
